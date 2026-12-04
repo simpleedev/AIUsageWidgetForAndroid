@@ -143,11 +143,58 @@ open class AllAccountsWidgetProvider : AppWidgetProvider() {
                 if (WidgetClicks.opensApp(prefs)) WidgetClicks.openUsage(context) else refresh)
 
             val fontScale = context.resources.configuration.fontScale
-            val plan = AllAccountsLayout.plan(
-                accounts.map { AllAccountsLayout.Card(fable = fableUsed(prefs, it) != null, status = statusLine(prefs, it) != null) },
-                widthDp, heightDp, fontScale, style
-            )
+            val plan = AllAccountsLayout.plan(accountShapes(prefs, accounts), widthDp, heightDp, fontScale, style)
             val listResets = AllAccountsLayout.listShowsResets(widthDp, plan.columns, plan.density, fontScale)
+            addAccountRows(context, views, prefs, accounts, style, plan, listResets, widgetClicks = true)
+
+            val hidden = accounts.size - plan.shown
+            val moreLine = hidden > 0 && !plan.moreInHeader
+            views.setViewVisibility(R.id.tv_all_more, if (moreLine) View.VISIBLE else View.GONE)
+            if (moreLine) {
+                views.setTextViewText(R.id.tv_all_more, "+$hidden more · tap to see all")
+                views.setOnClickPendingIntent(R.id.tv_all_more, WidgetClicks.openUsage(context))
+            } else if (hidden > 0) {
+                views.setTextViewText(R.id.tv_all_status, "+$hidden more · ${status ?: lastRefreshed(prefs)}")
+            }
+            return views
+        }
+
+        /** The widget's account area for the app, which supplies its own header and tap behavior. */
+        internal fun createFittedUsageViews(
+            context: Context,
+            prefs: SharedPreferences,
+            accounts: List<String>,
+            widthDp: Float,
+            heightDp: Float,
+            style: Style
+        ): Pair<RemoteViews, AllAccountsLayout.Fit> {
+            val fit = AllAccountsLayout.fitAll(accountShapes(prefs, accounts), widthDp, heightDp,
+                context.resources.configuration.fontScale, style)
+            val views = RemoteViews(context.packageName, R.layout.all_accounts_widget)
+            views.setViewVisibility(R.id.all_accounts_header, View.GONE)
+            val empty = accounts.isEmpty()
+            views.setViewVisibility(R.id.tv_all_empty, if (empty) View.VISIBLE else View.GONE)
+            views.setViewVisibility(R.id.all_accounts_cards, if (!empty && style == Style.CARDS) View.VISIBLE else View.GONE)
+            views.setViewVisibility(R.id.all_accounts_lines, if (!empty && style == Style.LIST) View.VISIBLE else View.GONE)
+            addAccountRows(context, views, prefs, accounts, style, fit.plan, listResets = true, widgetClicks = false)
+            return views to fit
+        }
+
+        private fun accountShapes(prefs: SharedPreferences, accounts: List<String>) = accounts.map {
+            AllAccountsLayout.Card(fable = fableUsed(prefs, it) != null, status = statusLine(prefs, it) != null)
+        }
+
+        private fun addAccountRows(
+            context: Context,
+            views: RemoteViews,
+            prefs: SharedPreferences,
+            accounts: List<String>,
+            style: Style,
+            plan: AllAccountsLayout.Plan,
+            listResets: Boolean,
+            widgetClicks: Boolean
+        ) {
+            val list = if (style == Style.LIST) R.id.all_accounts_lines else R.id.all_accounts_cards
             // A short last row's entries share its whole width, so no row has a hole in it
             for (rowAccounts in accounts.take(plan.shown).chunked(plan.columns)) {
                 val row: RemoteViews
@@ -166,21 +213,11 @@ open class AllAccountsWidgetProvider : AppWidgetProvider() {
                 for (account in rowAccounts) {
                     val entry = if (style == Style.LIST) createLine(context, prefs, account, plan.density, listResets, plan.fable)
                         else createCard(context, prefs, account, plan.density, plan.fable)
+                    if (widgetClicks) entry.setOnClickPendingIntent(R.id.card_root, WidgetClicks.tap(context, prefs, account))
                     row.addView(rowId, entry)
                 }
                 views.addView(list, row)
             }
-
-            val hidden = accounts.size - plan.shown
-            val moreLine = hidden > 0 && !plan.moreInHeader
-            views.setViewVisibility(R.id.tv_all_more, if (moreLine) View.VISIBLE else View.GONE)
-            if (moreLine) {
-                views.setTextViewText(R.id.tv_all_more, "+$hidden more · tap to see all")
-                views.setOnClickPendingIntent(R.id.tv_all_more, WidgetClicks.openUsage(context))
-            } else if (hidden > 0) {
-                views.setTextViewText(R.id.tv_all_status, "+$hidden more · ${status ?: lastRefreshed(prefs)}")
-            }
-            return views
         }
 
         private fun createCard(
@@ -192,7 +229,7 @@ open class AllAccountsWidgetProvider : AppWidgetProvider() {
         ): RemoteViews {
             val layout = if (density == Density.LARGE) R.layout.all_accounts_card_large else R.layout.all_accounts_card
             val card = RemoteViews(context.packageName, layout)
-            bindAccount(context, card, prefs, account, resets = density != Density.COMPACT,
+            bindAccount(card, prefs, account, resets = density != Density.COMPACT,
                 shortResets = false, showFable = showFable)
             return card
         }
@@ -212,7 +249,7 @@ open class AllAccountsWidgetProvider : AppWidgetProvider() {
                 else -> R.layout.all_accounts_line
             }
             val line = RemoteViews(context.packageName, layout)
-            bindAccount(context, line, prefs, account, resets, shortResets = true, showFable = showFable)
+            bindAccount(line, prefs, account, resets, shortResets = true, showFable = showFable)
             return line
         }
 
@@ -222,7 +259,6 @@ open class AllAccountsWidgetProvider : AppWidgetProvider() {
          * [showFable] false leaves out the Fable row (and the spacer above it) to make room.
          */
         private fun bindAccount(
-            context: Context,
             views: RemoteViews,
             prefs: SharedPreferences,
             account: String,
@@ -237,7 +273,6 @@ open class AllAccountsWidgetProvider : AppWidgetProvider() {
                 if (service == Accounts.CHATGPT) R.drawable.ic_chatgpt else R.drawable.ic_claude)
             views.setTextViewText(R.id.tv_title, cardTitle(prefs, account))
             views.setContentDescription(R.id.card_root, Accounts.displayName(prefs, account))
-            views.setOnClickPendingIntent(R.id.card_root, WidgetClicks.tap(context, prefs, account))
 
             val status = statusLine(prefs, account)
             views.setViewVisibility(R.id.tv_last_update, if (status != null) View.VISIBLE else View.GONE)
@@ -330,7 +365,7 @@ open class AllAccountsWidgetProvider : AppWidgetProvider() {
     }
 }
 
-/** The All Accounts widget as one compact list: no cards, gaps or padding between accounts. */
+/** The All Accounts List Widget shows each limit on a single line. */
 class AllAccountsListWidgetProvider : AllAccountsWidgetProvider() {
     override val style: Style get() = Style.LIST
 }

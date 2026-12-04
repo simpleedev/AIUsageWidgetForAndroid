@@ -16,6 +16,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
@@ -67,9 +68,13 @@ class AllAccountsWidgetTest {
         val root = AllAccountsWidgetProvider.createViews(context, prefs, accounts, widthDp, heightDp, status, style)
             .apply(context, null)
         val density = context.resources.displayMetrics.density
+        return layOut(root, (widthDp * density).roundToInt(), (heightDp * density).roundToInt())
+    }
+
+    private fun layOut(root: View, width: Int, height: Int): View {
         root.measure(
-            View.MeasureSpec.makeMeasureSpec((widthDp * density).roundToInt(), View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec((heightDp * density).roundToInt(), View.MeasureSpec.EXACTLY))
+            View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
         root.layout(0, 0, root.measuredWidth, root.measuredHeight)
         return root
     }
@@ -146,6 +151,30 @@ class AllAccountsWidgetTest {
                 assertEquals("Session expired — tap to log in", text(cards[3], R.id.tv_last_update))
                 // The list's narrow column drops "Resets in"
                 assertEquals(if (style == Style.LIST) "2h 13m" else "Resets in 2h 13m", text(cards[0], R.id.tv_session_reset))
+            }
+        }
+    }
+
+    @Test fun fittedLayoutsKeepEveryAccountAndQuotaRowInAShortViewport() {
+        for (service in Accounts.SERVICES) repeat(Accounts.MAX_PER_SERVICE - 1) { Accounts.add(prefs, service) }
+        val accounts = Accounts.all(prefs)
+        for (account in accounts) reading(account, 100, 68, fable = if (Accounts.serviceOf(account) == Accounts.CLAUDE) 22 else null)
+        val density = context.resources.displayMetrics.density
+        instrumentation.runOnMainSync {
+            for (style in Style.entries) {
+                val (views, fit) = AllAccountsWidgetProvider.createFittedUsageViews(context, prefs, accounts, 340f, 180f, style)
+                val root = layOut(views.apply(context, null), ceil(340 * density / fit.scale).toInt(),
+                    ceil(180 * density / fit.scale).toInt())
+                val cards = entries(root)
+                assertEquals(2 * Accounts.MAX_PER_SERVICE, cards.size)
+                assertTrue(fit.scale in 0f..1f && fit.scale < 1f)
+                assertEquals(View.GONE, root.findViewById<View>(R.id.tv_all_more).visibility)
+                assertEquals(Accounts.MAX_PER_SERVICE, cards.count { it.findViewById<View>(R.id.fable_row).visibility == View.VISIBLE })
+                for (card in cards) {
+                    assertEquals(View.VISIBLE, card.findViewById<View>(R.id.tv_session_reset).visibility)
+                    assertTrue("$style: ${contentHeight(card)} px of content in a ${card.height} px entry",
+                        contentHeight(card) <= card.height + 1)
+                }
             }
         }
     }

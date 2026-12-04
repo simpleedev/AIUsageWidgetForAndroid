@@ -407,95 +407,79 @@
             </LinearLayout>
         </ScrollView>
 
-        <!-- Usage: every signed-in account, drawn with the same views as its home screen widget -->
-        <ScrollView
+        <!-- Usage: per-account widget cards or a fitted All Accounts layout -->
+        <FrameLayout
             android:id="@+id/usageLayout"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:background="#1a1a1a"
             android:visibility="gone">
 
-            <LinearLayout
+            <ScrollView
+                android:id="@+id/usage_scroll"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:orientation="vertical"
-                android:paddingHorizontal="16dp"
-                android:paddingTop="16dp"
-                android:paddingBottom="24dp">
+                android:layout_height="match_parent">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:gravity="center_vertical"
-                    android:paddingHorizontal="4dp"
-                    android:layout_marginBottom="16dp">
+                    android:orientation="vertical"
+                    android:paddingHorizontal="16dp"
+                    android:paddingTop="16dp"
+                    android:paddingBottom="24dp">
+
+                    <include
+                        android:id="@+id/usage_scroll_header"
+                        layout="@layout/usage_header"/>
 
                     <LinearLayout
-                        android:layout_width="0dp"
-                        android:layout_weight="1"
+                        android:id="@+id/usage_cards"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical">
-
-                        <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="Usage"
-                            android:textSize="24sp"
-                            android:textStyle="bold"
-                            android:textColor="#FFFFFF"/>
-
-                        <TextView
-                            android:id="@+id/tv_usage_status"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="Not refreshed yet"
-                            android:textColor="#B0B0B0"
-                            android:textSize="13sp"
-                            android:layout_marginTop="2dp"/>
-                    </LinearLayout>
+                        android:orientation="vertical"/>
 
                     <TextView
-                        android:id="@+id/btn_usage_refresh"
-                        android:layout_width="wrap_content"
-                        android:layout_height="40dp"
-                        android:gravity="center"
-                        android:paddingStart="16dp"
-                        android:paddingEnd="16dp"
-                        android:text="Refresh"
-                        android:textColor="#FFFFFF"
+                        android:id="@+id/tv_usage_empty"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="#2a2a2a"
+                        android:padding="20dp"
+                        android:text="No accounts connected yet. Sign in on the Claude or ChatGPT tab, and your usage shows up here."
+                        android:textColor="#B0B0B0"
                         android:textSize="14sp"
-                        android:background="#363636"/>
+                        android:visibility="gone"/>
+
+                    <TextView
+                        android:id="@+id/tv_usage_hint"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingHorizontal="4dp"
+                        android:layout_marginTop="4dp"
+                        android:text="Tap a card to open that account."
+                        android:textColor="#808080"
+                        android:textSize="12sp"/>
                 </LinearLayout>
+            </ScrollView>
 
-                <LinearLayout
-                    android:id="@+id/usage_cards"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"/>
+            <LinearLayout
+                android:id="@+id/usage_fit_layout"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:padding="16dp"
+                android:visibility="gone">
 
-                <TextView
-                    android:id="@+id/tv_usage_empty"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:background="#2a2a2a"
-                    android:padding="20dp"
-                    android:text="No accounts connected yet. Sign in on the Claude or ChatGPT tab, and your usage shows up here."
-                    android:textColor="#B0B0B0"
-                    android:textSize="14sp"
-                    android:visibility="gone"/>
+                <include
+                    android:id="@+id/usage_fit_header"
+                    layout="@layout/usage_header"/>
 
-                <TextView
-                    android:id="@+id/tv_usage_hint"
+                <FrameLayout
+                    android:id="@+id/usage_fit_accounts"
                     android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:paddingHorizontal="4dp"
-                    android:layout_marginTop="4dp"
-                    android:text="Tap a card to open that account."
-                    android:textColor="#808080"
-                    android:textSize="12sp"/>
+                    android:layout_height="0dp"
+                    android:layout_weight="1"/>
             </LinearLayout>
-        </ScrollView>
+        </FrameLayout>
 
         <!-- Shared Settings -->
         <ScrollView
@@ -564,6 +548,41 @@
                         android:popupBackground="#363636"/>
                 </LinearLayout>
 
+                <!-- Refresh all accounts when the app opens -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:background="#2a2a2a"
+                    android:padding="16dp"
+                    android:layout_marginBottom="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Refresh on App Open"
+                        android:textColor="#FFFFFF"
+                        android:textSize="15sp"
+                        android:layout_marginBottom="4dp"/>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Update all signed-in accounts on the Usage tab, all home screen widgets and enabled notifications whenever you open or return to the app."
+                        android:textColor="#808080"
+                        android:textSize="12sp"
+                        android:layout_marginBottom="8dp"/>
+
+                    <CheckBox
+                        android:id="@+id/cb_refresh_on_app_open"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:minHeight="0dp"
+                        android:text="Refresh when the app opens"
+                        android:textColor="#B0B0B0"
+                        android:textSize="13sp"/>
+                </LinearLayout>
+
                 <!-- Usage tab refresh while the app is open -->
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -584,7 +603,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="The Usage tab refreshes when you open the app, and then this often while it stays open."
+                        android:text="How often usage and widgets refresh while the Usage tab stays open. Refresh on App Open is controlled separately above."
                         android:textColor="#808080"
                         android:textSize="12sp"
                         android:layout_marginBottom="12dp"/>
@@ -598,7 +617,7 @@
                         android:popupBackground="#363636"/>
                 </LinearLayout>
 
-                <!-- Usage tab card taps -->
+                <!-- Usage tab layout -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -610,7 +629,8 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Usage Tab Card Tap"
+                        android:labelFor="@+id/spinner_usage_layout"
+                        android:text="Usage Tab Layout"
                         android:textColor="#FFFFFF"
                         android:textSize="15sp"
                         android:layout_marginBottom="4dp"/>
@@ -618,7 +638,41 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Turn off to stay on the Usage tab when you tap a card. The card's refresh button still works."
+                        android:text="Fit to screen shows all signed-in accounts without scrolling."
+                        android:textColor="#808080"
+                        android:textSize="12sp"
+                        android:layout_marginBottom="12dp"/>
+
+                    <Spinner
+                        android:id="@id/spinner_usage_layout"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:background="#363636"
+                        android:padding="8dp"
+                        android:popupBackground="#363636"/>
+                </LinearLayout>
+
+                <!-- Usage tab account taps -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:background="#2a2a2a"
+                    android:padding="16dp"
+                    android:layout_marginBottom="16dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Usage Tab Account Tap"
+                        android:textColor="#FFFFFF"
+                        android:textSize="15sp"
+                        android:layout_marginBottom="4dp"/>
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Turn off to stay on the Usage tab when you tap an account. Refresh still works."
                         android:textColor="#808080"
                         android:textSize="12sp"
                         android:layout_marginBottom="8dp"/>
@@ -628,7 +682,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:minHeight="0dp"
-                        android:text="Tap a card to open that account"
+                        android:text="Tap an account to open it"
                         android:textColor="#B0B0B0"
                         android:textSize="13sp"/>
                 </LinearLayout>

@@ -71,7 +71,7 @@
 
         <receiver
             android:name=".AllAccountsWidgetProvider"
-            android:label="All Accounts Widget"
+            android:label="@string/all_accounts_card_widget_label"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

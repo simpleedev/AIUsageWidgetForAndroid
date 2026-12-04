@@ -40,11 +40,13 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.ViewModelProvider
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.example.claudewidget.AllAccountsLayout.Style
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Response
@@ -53,6 +55,7 @@ import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.ceil
 
 class MainActivity : AppCompatActivity() {
 
@@ -62,15 +65,17 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_TAB = "current_tab"
         private const val NOTIFICATION_PERMISSION_REQUEST = 1001
 
-        /** Opening the app (or the Usage tab) skips its refresh when quota was refreshed this recently. */
-        private const val OPEN_REFRESH_COOLDOWN_MS = 20_000L
+        /** Timed refreshes skip data or requests newer than this. App opening always requests a refresh. */
+        private const val IN_APP_REFRESH_COOLDOWN_MS = 20_000L
+        private const val REFRESH_ON_APP_OPEN_KEY = "refresh_on_app_open"
 
-        /** How often the Usage tab refreshes while it's open, in seconds. 0 refreshes only on open. */
+        /** How often the Usage tab refreshes while it's open, in seconds. 0 disables its timer. */
         private const val IN_APP_REFRESH_KEY = "in_app_refresh_seconds"
         private const val DEFAULT_IN_APP_REFRESH_SECONDS = 60L
 
         /** Whether tapping a card on the Usage tab opens that account's tab. On by default. */
         private const val CARD_OPENS_ACCOUNT_KEY = "usage_card_opens_account"
+        private const val USAGE_LAYOUT_KEY = "usage_tab_layout"
 
         /**
          * Opens the app on [account]'s tab with that account selected. If the app is already open,
@@ -92,6 +97,12 @@ class MainActivity : AppCompatActivity() {
             }
     }
 
+    private enum class UsageLayout(val label: String, val style: Style? = null) {
+        SCROLLING("Scrolling cards"),
+        FIT_LIST("Fit to screen · List", Style.LIST),
+        FIT_CARDS("Fit to screen · Cards", Style.CARDS)
+    }
+
     private lateinit var sharedPrefs: SharedPreferences
     private val sessions by lazy { SessionStore.get(this) }
     private val loginClient by lazy { SessionHttp.client() }
@@ -101,6 +112,7 @@ class MainActivity : AppCompatActivity() {
     private var currentTab: String = "usage" // "usage", "claude", "chatgpt", or "settings"
     private var pendingNotificationAccount: String? = null
     private var resumed = false
+    private val appOpenRefreshState by lazy { ViewModelProvider(this)[AppOpenRefreshState::class.java] }
 
     private val loginCheckHandler = Handler(Looper.getMainLooper())
     private val usageHandler = Handler(Looper.getMainLooper())
@@ -121,7 +133,7 @@ class MainActivity : AppCompatActivity() {
         "Every minute" to 60L,
         "Every 2 minutes" to 120L,
         "Every 5 minutes" to 300L,
-        "Only when the app opens" to 0L
+        "No timed refresh" to 0L
     )
 
     /**
@@ -219,7 +231,17 @@ class MainActivity : AppCompatActivity() {
         chatGptBrowser = LoginBrowser("chatgpt", findViewById(R.id.browser_chatgpt), findViewById(R.id.webView_chatgpt))
 
         setupTabButtons()
-        findViewById<View>(R.id.btn_usage_refresh).setOnClickListener { refreshUsageNow() }
+        for (id in listOf(R.id.usage_scroll_header, R.id.usage_fit_header)) {
+            findViewById<View>(id).findViewById<View>(R.id.btn_usage_refresh)
+                .setOnClickListener { refreshUsageNow() }
+        }
+        findViewById<View>(R.id.usage_fit_accounts).addOnLayoutChangeListener { view, l, t, r, b, oldL, oldT, oldR, oldB ->
+            if (view.isShown && (r - l != oldR - oldL || b - t != oldB - oldT)) {
+                // Update after layout so the fitted views use the remaining space below the header.
+                usageHandler.removeCallbacks(renderUsageRunnable)
+                usageHandler.post(renderUsageRunnable)
+            }
+        }
 
         // "Refreshing..." on the Usage tab follows the app's own refresh runs and tap-to-refresh
         WorkManager.getInstance(this)
@@ -255,11 +277,21 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         super.onStart()
         sharedPrefs.registerOnSharedPreferenceChangeListener(prefsListener)
+        if (appOpenRefreshState.refreshOnStart) {
+            appOpenRefreshState.refreshOnStart = false
+            if (refreshOnAppOpen() && anyAccountLoggedIn()) {
+                lastInAppRefreshRequestMs = System.currentTimeMillis()
+                AppLog.i(this, "App", "App opened; refreshing all accounts and widgets")
+                UpdateWidgetWorker.refreshIfIdle(this)
+            }
+        }
     }
 
     override fun onStop() {
         super.onStop()
         sharedPrefs.unregisterOnSharedPreferenceChangeListener(prefsListener)
+        // Retain this state across rotation, but refresh after the app has been in the background.
+        if (!isChangingConfigurations) appOpenRefreshState.refreshOnStart = true
     }
 
     override fun onResume() {
@@ -269,7 +301,6 @@ class MainActivity : AppCompatActivity() {
             currentTab == "usage" -> {
                 // Readings may have changed while the app was in the background
                 renderUsage()
-                refreshUsageIfStale()
                 scheduleUsageTick()
             }
             // A refresh may have failed while the app was in the background
@@ -373,10 +404,7 @@ class MainActivity : AppCompatActivity() {
             "settings" -> setupSharedSettings()
             "usage" -> {
                 renderUsage()
-                if (resumed) {
-                    refreshUsageIfStale()
-                    scheduleUsageTick()
-                }
+                if (resumed) scheduleUsageTick()
             }
             else -> {
                 renderAccountBar()
@@ -394,19 +422,26 @@ class MainActivity : AppCompatActivity() {
     // Usage tab
     // ---------------------------------------------------------------------------------------------
 
-    /**
-     * One card per signed-in account. Each card is the account's real widget (the same RemoteViews
-     * the home screen gets), so the two always look alike. Its clicks are replaced with in-app ones.
-     */
     private fun renderUsage() {
         usageHandler.removeCallbacks(renderUsageRunnable)
-        val container = findViewById<LinearLayout>(R.id.usage_cards)
-        container.removeAllViews()
+        if (currentTab != "usage") return
 
         val accounts = Accounts.all(sharedPrefs).filter { sessions.isLoggedIn(it) }
+        val style = usageLayout().style
+        findViewById<View>(R.id.usage_scroll).visibility = if (style == null) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.usage_fit_layout).visibility = if (style == null) View.GONE else View.VISIBLE
+        usageHeader().findViewById<View>(R.id.btn_usage_refresh).visibility = if (accounts.isEmpty()) View.GONE else View.VISIBLE
+        updateUsageStatus()
+
+        if (style == null) renderUsageCards(accounts) else renderFittedUsage(accounts, style)
+    }
+
+    /** One card per signed-in account, using the same views as its home screen widget. */
+    private fun renderUsageCards(accounts: List<String>) {
+        val container = findViewById<LinearLayout>(R.id.usage_cards)
+        container.removeAllViews()
         findViewById<View>(R.id.tv_usage_empty).visibility = if (accounts.isEmpty()) View.VISIBLE else View.GONE
         findViewById<View>(R.id.tv_usage_hint).visibility = if (accounts.isEmpty()) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.btn_usage_refresh).visibility = if (accounts.isEmpty()) View.GONE else View.VISIBLE
 
         // The size a 4x2 widget gets, so cards pick the same layout and rows the widget shows
         val widthDp = (resources.configuration.screenWidthDp - 32).coerceAtLeast(250)
@@ -429,26 +464,63 @@ class MainActivity : AppCompatActivity() {
             card.minimumHeight = dp(heightDp)
             card.contentDescription = Accounts.displayName(sharedPrefs, account)
             card.findViewById<View>(R.id.btn_refresh)?.setOnClickListener { refreshUsageNow() }
-            if (cardOpensAccount()) {
-                card.setOnClickListener {
-                    selectAccount(account)
-                    switchTab(Accounts.serviceOf(account))
-                }
-            } else {
-                // Also drops the widget's own tap action (refresh or open the app), so the body does nothing.
-                // setOnClickListener makes a view clickable even with null, so clear that afterwards.
-                card.setOnClickListener(null)
-                card.isClickable = false
-            }
+            bindUsageAccountTap(card, account)
             container.addView(card, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) })
         }
-        updateUsageStatus()
     }
 
+    private fun renderFittedUsage(accounts: List<String>, style: Style) {
+        val container = findViewById<FrameLayout>(R.id.usage_fit_accounts)
+        val width = container.width
+        val height = container.height
+        if (width <= 0 || height <= 0) return
+
+        val density = resources.displayMetrics.density
+        val (views, fit) = AllAccountsWidgetProvider.createFittedUsageViews(
+            this, sharedPrefs, accounts, width / density, height / density, style
+        )
+        // RemoteViews actions need framework widgets, so inflate outside AppCompat's view factory.
+        val fitted = views.apply(applicationContext, container)
+        val rows = fitted.findViewById<LinearLayout>(
+            if (style == Style.LIST) R.id.all_accounts_lines else R.id.all_accounts_cards
+        )
+        accounts.forEachIndexed { index, account ->
+            val row = rows.getChildAt(index / fit.plan.columns) as LinearLayout
+            bindUsageAccountTap(row.getChildAt(index % fit.plan.columns), account)
+        }
+
+        // Measure at the size the entries need, then scale the account area into its viewport.
+        val layoutWidth = ceil(width / fit.scale).toInt()
+        val layoutHeight = ceil(height / fit.scale).toInt()
+        fitted.pivotX = if (container.layoutDirection == View.LAYOUT_DIRECTION_RTL) layoutWidth.toFloat() else 0f
+        fitted.pivotY = 0f
+        fitted.scaleX = width / layoutWidth.toFloat()
+        fitted.scaleY = height / layoutHeight.toFloat()
+        container.removeAllViews()
+        container.addView(fitted, FrameLayout.LayoutParams(layoutWidth, layoutHeight, Gravity.TOP or Gravity.START))
+    }
+
+    private fun bindUsageAccountTap(entry: View, account: String) {
+        if (cardOpensAccount()) {
+            entry.setOnClickListener {
+                selectAccount(account)
+                switchTab(Accounts.serviceOf(account))
+            }
+        } else {
+            // Remove the widget's tap action, too, and clear the clickable flag set by setOnClickListener.
+            entry.setOnClickListener(null)
+            entry.isClickable = false
+        }
+    }
+
+    private fun usageHeader() = findViewById<View>(
+        if (usageLayout().style == null) R.id.usage_scroll_header else R.id.usage_fit_header
+    )
+
     private fun updateUsageStatus() {
-        val status = findViewById<TextView>(R.id.tv_usage_status)
+        val status = usageHeader().findViewById<TextView>(R.id.tv_usage_status)
         val last = sharedPrefs.getLong("last_successful_refresh_epoch_ms", 0L)
         status.text = when {
             usageRefreshing -> "Refreshing…"
@@ -460,16 +532,23 @@ class MainActivity : AppCompatActivity() {
         val seconds = inAppRefreshSeconds()
         val every = inAppIntervalOptions.firstOrNull { it.second == seconds }?.first?.lowercase(Locale.getDefault())
         val tapHint = if (cardOpensAccount()) "Tap a card to open that account. " else ""
-        findViewById<TextView>(R.id.tv_usage_hint).text = if (seconds > 0L && every != null) {
-            "${tapHint}Refreshes $every while this tab is open."
-        } else {
-            "${tapHint}Refreshes when you open the app."
+        findViewById<TextView>(R.id.tv_usage_hint).text = when {
+            seconds > 0L && every != null -> "${tapHint}Refreshes $every while this tab is open."
+            refreshOnAppOpen() -> "${tapHint}Refreshes when you open the app."
+            else -> "${tapHint}Use Refresh to update usage."
         }
     }
+
+    private fun refreshOnAppOpen() = sharedPrefs.getBoolean(REFRESH_ON_APP_OPEN_KEY, true)
 
     private fun inAppRefreshSeconds() = sharedPrefs.getLong(IN_APP_REFRESH_KEY, DEFAULT_IN_APP_REFRESH_SECONDS)
 
     private fun cardOpensAccount() = sharedPrefs.getBoolean(CARD_OPENS_ACCOUNT_KEY, true)
+
+    private fun usageLayout(): UsageLayout {
+        val saved = sharedPrefs.getString(USAGE_LAYOUT_KEY, null)
+        return UsageLayout.entries.firstOrNull { it.name == saved } ?: UsageLayout.SCROLLING
+    }
 
     private fun scheduleUsageTick() {
         usageHandler.removeCallbacks(usageTicker)
@@ -479,14 +558,14 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Refreshes unless quota was refreshed (or a refresh was asked for) in the last
-     * [OPEN_REFRESH_COOLDOWN_MS], so rotating the screen or switching tabs doesn't refetch.
+     * [IN_APP_REFRESH_COOLDOWN_MS], so the timer does not immediately repeat a recent refresh.
      * A refresh that's already running or waiting to retry is left alone.
      */
     private fun refreshUsageIfStale() {
         if (!anyAccountLoggedIn()) return
         val now = System.currentTimeMillis()
         val last = maxOf(sharedPrefs.getLong("last_successful_refresh_epoch_ms", 0L), lastInAppRefreshRequestMs)
-        if (now - last < OPEN_REFRESH_COOLDOWN_MS) return
+        if (now - last < IN_APP_REFRESH_COOLDOWN_MS) return
         lastInAppRefreshRequestMs = now
         UpdateWidgetWorker.refreshIfIdle(this)
     }
@@ -926,6 +1005,19 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
+        // ---- Refresh all accounts when the app opens ----
+        val appOpenBox = findViewById<CheckBox>(R.id.cb_refresh_on_app_open)
+        appOpenBox.buttonTintList = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(0xFFB0B0B0.toInt(), 0xFF808080.toInt())
+        )
+        appOpenBox.setOnCheckedChangeListener(null)
+        appOpenBox.isChecked = refreshOnAppOpen()
+        appOpenBox.setOnCheckedChangeListener { _, checked ->
+            sharedPrefs.edit().putBoolean(REFRESH_ON_APP_OPEN_KEY, checked).apply()
+            AppLog.i(this, "Settings", "Refresh when app opens ${if (checked) "enabled" else "disabled"}")
+        }
+
         // ---- Usage tab refresh while the app is open ----
         val inAppSpinner = findViewById<Spinner>(R.id.spinner_in_app_interval)
         val inAppAdapter = ArrayAdapter(this, R.layout.spinner_item, inAppIntervalOptions.map { it.first })
@@ -943,7 +1035,24 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        // ---- Tapping a Usage tab card opens its account ----
+        // ---- Usage tab layout ----
+        val layoutSpinner = findViewById<Spinner>(R.id.spinner_usage_layout)
+        val layoutAdapter = ArrayAdapter(this, R.layout.spinner_item, UsageLayout.entries.map { it.label })
+        layoutAdapter.setDropDownViewResource(R.layout.spinner_dropdown_item)
+        layoutSpinner.onItemSelectedListener = null
+        layoutSpinner.adapter = layoutAdapter
+        layoutSpinner.setSelection(usageLayout().ordinal)
+        layoutSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val layout = UsageLayout.entries[position]
+                if (layout != usageLayout()) {
+                    sharedPrefs.edit().putString(USAGE_LAYOUT_KEY, layout.name).apply()
+                }
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        // ---- Tapping a Usage tab entry opens its account ----
         val cardTapBox = findViewById<CheckBox>(R.id.cb_usage_card_opens_account)
         cardTapBox.buttonTintList = ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),

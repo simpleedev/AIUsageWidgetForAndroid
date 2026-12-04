@@ -54,6 +54,8 @@ internal object AllAccountsLayout {
         val moreInHeader: Boolean = false
     )
 
+    data class Fit(val plan: Plan, val scale: Float)
+
     // Sizes from all_accounts_widget.xml, in dp
     const val PADDING = 12
     private const val HEADER = 20
@@ -116,6 +118,10 @@ internal object AllAccountsLayout {
      */
     fun listShowsResets(widthDp: Int, columns: Int, density: Density, fontScale: Float = 1f): Boolean {
         val cell = (widthDp - 2 * PADDING - gap(Style.LIST) * (columns - 1)) / columns.toFloat()
+        return cell >= listResetWidth(density, fontScale)
+    }
+
+    private fun listResetWidth(density: Density, fontScale: Float): Float {
         // The label, percentage and reset columns' minimum widths
         val text = when (density) {
             Density.LIST_LARGE -> 56 + 68 + 54
@@ -123,7 +129,36 @@ internal object AllAccountsLayout {
             else -> 48 + 58 + 46
         }
         // Padding, the shortest useful bar, and the margins between the columns
-        return cell >= 8 + 70 + 18 + text * fontScale
+        return 8 + 70 + 18 + text * fontScale
+    }
+
+    /** Fits the app's account area below its own header, keeping every account and quota row. */
+    fun fitAll(cards: List<Card>, widthDp: Float, heightDp: Float, fontScale: Float, style: Style): Fit {
+        val densities = densities(style)
+        if (cards.isEmpty()) return Fit(Plan(1, densities.first(), 0), 1f)
+
+        val gap = gap(style)
+        var best: Fit? = null
+        for (density in densities.filter { it != Density.COMPACT }) {
+            val cellWidth = if (style == Style.LIST) listResetWidth(density, fontScale)
+                else minCellWidth(density, fontScale)
+            for (columns in 1..cards.size) {
+                val width = 2 * PADDING + columns * cellWidth + (columns - 1) * gap
+                val height = 2 * PADDING + headerGap(style) + rowsHeight(cards, density, columns, fontScale, style)
+                val scale = minOf(1f, widthDp / width, heightDp / height)
+                val fit = Fit(Plan(columns, density, cards.size), scale)
+                if (scale == 1f) return fit
+                if (best == null || scale > best.scale) best = fit
+            }
+        }
+        return checkNotNull(best)
+    }
+
+    private fun rowsHeight(cards: List<Card>, density: Density, columns: Int, fontScale: Float, style: Style): Float {
+        val heights = cards.chunked(columns).map { row -> row.maxOf { cardHeight(it, density, fontScale) } }
+        // Card rows share the height equally; list rows start with the height of their tallest entry.
+        val entriesHeight = if (style == Style.LIST) heights.sum() else heights.size * heights.max()
+        return entriesHeight + gap(style) * (heights.size - 1)
     }
 
     fun plan(cards: List<Card>, widthDp: Int, heightDp: Int, fontScale: Float = 1f, style: Style = Style.CARDS): Plan {
@@ -149,14 +184,8 @@ internal object AllAccountsLayout {
             ((width + gap) / (minCellWidth(density, fontScale) + gap)).toInt().coerceIn(1, count)
 
         /** Whether the first [shown] accounts, [columns] across, fit in [available] dp. */
-        fun fits(density: Density, columns: Int, shown: Int, available: Float): Boolean {
-            val rows = cards.take(shown).chunked(columns)
-            val heights = rows.map { row -> row.maxOf { cardHeight(it, density, fontScale) } }
-            val gaps = gap * (rows.size - 1)
-            // Cards share the height equally, so every row must fit the tallest card
-            return if (style == Style.LIST) heights.sum() + gaps <= available
-                else (available - gaps) / rows.size >= heights.max()
-        }
+        fun fits(density: Density, columns: Int, shown: Int, available: Float) =
+            rowsHeight(cards.take(shown), density, columns, fontScale, style) <= available
 
         for (density in all) {
             // Too narrow for even one column of these; the densest is used regardless

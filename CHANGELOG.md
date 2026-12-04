@@ -17,6 +17,23 @@ signing certificate, so installing 1.0.9 over an older build fails until the old
 removed. Uninstalling clears app data, so you will need to sign in to Claude and ChatGPT
 again — once.
 
+## [1.3.2] - 2026-12-03
+
+### Added
+- **Settings → Refresh on App Open** (on by default). Opening or returning to the app refreshes
+  every signed-in account, the Usage tab, all home screen widgets and enabled quota notifications,
+  regardless of which tab opens. Screen rotation keeps an existing refresh rather than starting another.
+- **Settings → Usage Tab Layout** offers scrolling cards, **Fit to screen · List** and
+  **Fit to screen · Cards**. Fitted layouts keep every signed-in account and quota row visible,
+  scaling to the available space without scrolling.
+
+### Changed
+- Opening the app requests a refresh even if quota was updated recently. A refresh already running or
+  waiting to retry is allowed to finish. The Usage tab timer remains a separate setting; choose
+  **No timed refresh** to disable that timer.
+- The card widget is named **All Accounts Card Widget** to distinguish it from the list widget.
+- The Usage tab account tap setting applies to both scrolling and fitted layouts.
+
 ## [1.3.1] - 2026-11-17
 
 ### Added
